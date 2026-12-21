@@ -1,10 +1,20 @@
--- realkid_diag7.lua  (no hookfunction at all - proxy game/HttpService inside env only)
+-- realkid_diag9.lua : v5 (chay duoc) + hook HTTP CAI MUON (sau khi script boot xong)
 -- run: loadstring(game:HttpGet("https://cdnrealkidhub.pages.dev/realkid_diag3.lua"))()
 
 local SRC_URL = "https://cdnrealkidhub.pages.dev/BloxFruits.lua"
 
 local LOGS = {}
 local dirty = false
+local bootDone = false
+local hookInstalled = false
+local hookAt = nil
+
+local function safe(v)
+  local s = tostring(v)
+  if #s > 400 then s = s:sub(1, 400) .. "..." end
+  s = s:gsub("[%z\1-\8\11-\31\127-\255]", "?")
+  return s
+end
 
 local function logText()
   return table.concat(LOGS, "\n")
@@ -15,18 +25,18 @@ local function add(tag, ...)
   local raw = {}
   for i = 1, n do raw[i] = select(i, ...) end
   local ok, line = pcall(function()
-    local parts = { tostring(tag) }
-    for i = 1, n do parts[i + 1] = tostring(raw[i]) end
+    local parts = { safe(tag) }
+    for i = 1, n do parts[i + 1] = safe(raw[i]) end
     return table.concat(parts, " | ")
   end)
-  if not ok then line = tostring(tag) .. " | <add-err>" end
+  if not ok then line = safe(tag) .. " | <add-err>" end
   LOGS[#LOGS + 1] = line
   dirty = true
   if #LOGS > 2000 then table.remove(LOGS, 1) end
   return line
 end
 
--- ---------------- in-game panel ----------------
+-- ---------------- panel ----------------
 local panelLabel, panelCanvas
 local function makePanel()
   pcall(function()
@@ -102,6 +112,65 @@ local function refreshPanel()
   end
 end
 
+-- ---------------- late hook install ----------------
+local function installHooks()
+  local function hookM(obj, key, tag)
+    local ok, err = pcall(function()
+      local old = obj[key]
+      if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
+      local new = function(self, ...)
+        local a, b = ...
+        add(tag, tostring(a), type(b) == "string" and b or tostring(b))
+        local r = old(self, ...)
+        add(tag .. "-RESP", tostring(r))
+        return r
+      end
+      if type(hookfunction) == "function" then
+        hookfunction(old, new)
+        add("HOOK-OK", tag, "hookfn")
+      else
+        obj[key] = new
+        add("HOOK-OK", tag, "assign")
+      end
+    end)
+    if not ok then add("HOOK-FAIL", tag, tostring(err)) end
+  end
+
+  hookM(game, "HttpGet", "game.HttpGet")
+  hookM(game, "HttpGetAsync", "game.HttpGetAsync")
+  pcall(function()
+    local hs = game:GetService("HttpService")
+    hookM(hs, "GetAsync", "HttpService.GetAsync")
+    hookM(hs, "PostAsync", "HttpService.PostAsync")
+    hookM(hs, "RequestAsync", "HttpService.RequestAsync")
+  end)
+  pcall(function()
+    if type(request) == "function" then
+      local old = request
+      request = function(o, ...)
+        add("request", tostring(type(o) == "table" and (o.Url or o.url) or o))
+        local r = old(o, ...)
+        add("request-RESP", tostring(type(r) == "table" and r.Body or r))
+        return r
+      end
+      add("HOOK-OK", "request")
+    end
+  end)
+  pcall(function()
+    if type(http_request) == "function" then
+      local old = http_request
+      http_request = function(o, ...)
+        add("http_request", tostring(type(o) == "table" and (o.Url or o.url) or o))
+        local r = old(o, ...)
+        add("http_request-RESP", tostring(type(r) == "table" and r.Body or r))
+        return r
+      end
+      add("HOOK-OK", "http_request")
+    end
+  end)
+  hookInstalled = true
+end
+
 pcall(function()
   task.spawn(function()
     while true do
@@ -110,6 +179,9 @@ pcall(function()
         dirty = false
         pcall(function() getgenv().REALKID_DIAG = logText() end)
         refreshPanel()
+      end
+      if bootDone and not hookInstalled and hookAt and os.clock() >= hookAt then
+        pcall(installHooks)
       end
     end
   end)
@@ -120,7 +192,13 @@ local VFS = {}
 local FAKE = {
   writefile = function(p, c) add("writefile", p, #tostring(c)) VFS[tostring(p)] = tostring(c) end,
   readfile = function(p) add("readfile", p) return VFS[tostring(p)] end,
-  isfile = function(p) add("isfile", p) return VFS[tostring(p)] ~= nil end,
+  isfile = function(p)
+    local r = VFS[tostring(p)] ~= nil
+    add("isfile", p, tostring(r))
+    bootDone = true
+    if not hookAt then hookAt = os.clock() + 2 end
+    return r
+  end,
   isfolder = function(p) add("isfolder", p) return true end,
   listfiles = function(p)
     add("listfiles", p)
@@ -132,65 +210,13 @@ local FAKE = {
   setclipboard = function(s) add("setclipboard", #tostring(s)) end,
 }
 
--- ---------------- game / HttpService proxy (no hookfunction) ----------------
-local realGame = game
-local realHttpService = realGame:GetService("HttpService")
-
-local function wrapHttpService(svc)
-  local proxy = setmetatable({}, {
-    __index = function(_, k)
-      if k == "GetAsync" or k == "PostAsync" or k == "RequestAsync" then
-        return function(_, ...)
-          local a, b = ...
-          add("HttpService." .. k, tostring(a), type(b) == "string" and b or tostring(b))
-          local r = svc[k](svc, ...)
-          add("HttpService." .. k .. "-RESP", tostring(r))
-          return r
-        end
-      end
-      local v = svc[k]
-      if type(v) == "function" then
-        return function(_, ...) return v(svc, ...) end
-      end
-      return v
-    end,
-    __tostring = function() return tostring(svc) end,
-  })
-  return proxy
-end
-
-local gameProxy = setmetatable({}, {
-  __index = function(_, k)
-    if k == "HttpGet" or k == "HttpGetAsync" then
-      return function(_, url, ...)
-        add("game." .. k, tostring(url))
-        local r = realGame[k](realGame, url, ...)
-        add("game." .. k .. "-RESP", tostring(r))
-        return r
-      end
-    end
-    if k == "GetService" then
-      return function(_, name)
-        local svc = realGame.GetService(realGame, name)
-        if tostring(name) == "HttpService" then return wrapHttpService(svc) end
-        return svc
-      end
-    end
-    local v = realGame[k]
-    if type(v) == "function" then
-      return function(_, ...) return v(realGame, ...) end
-    end
-    return v
-  end,
-  __tostring = function() return tostring(realGame) end,
-})
-
 -- ---------------- boot ----------------
 makePanel()
-add("BOOT7")
+add("BOOT9")
 pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
 pcall(function() add("GAME", tostring(game), typeof(game)) end)
 
+-- wrap request-style globals before the script starts (cheap, safe)
 pcall(function()
   if type(request) == "function" then
     local old = request
@@ -216,7 +242,6 @@ pcall(function()
   end
 end)
 
--- env: fake file api + proxy game + typeof
 local OKG, GENV = pcall(getgenv)
 GENV = (OKG and type(GENV) == "table") and GENV or {}
 local env = {}
@@ -227,15 +252,9 @@ end
 for k, v in pairs(GENV) do
   if env[k] == nil then env[k] = v end
 end
-env.game = gameProxy
-local realTypeof = typeof
-env.typeof = function(v)
-  if v == gameProxy then return "Instance" end
-  return realTypeof(v)
-end
 env._G = env
 setmetatable(env, { __index = GENV })
-add("ENV-READY", tostring(env.game ~= game))
+add("ENV-READY")
 refreshPanel()
 
 -- ---------------- fetch & run ----------------
@@ -259,4 +278,6 @@ else
 end
 
 add("DONE", "logs=" .. #LOGS)
+bootDone = true
+if not hookAt then hookAt = os.clock() + 2 end
 refreshPanel()
