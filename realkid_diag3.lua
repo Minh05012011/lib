@@ -19,6 +19,7 @@ local function add(tag, ...)
   LOGS[#LOGS + 1] = line
   dirty = true
   if #LOGS > 4000 then table.remove(LOGS, 1) end
+  pcall(function() getgenv().REALKID_DIAG = table.concat(LOGS, "\n") end)
   return line
 end
 
@@ -146,4 +147,48 @@ else
 end
 
 add("DONE", "logs=" .. #LOGS)
-print(dump())
+local out = dump()
+print(out)
+
+-- show the log in-game too (works on Delta where writefile/setclipboard are missing)
+pcall(function()
+  local plr = game:GetService("Players").LocalPlayer
+  local pg = plr and plr:FindFirstChild("PlayerGui")
+  if not pg then return end
+  local old = pg:FindFirstChild("RealKidDiagGui")
+  if old then old:Destroy() end
+  local gui = Instance.new("ScreenGui")
+  gui.Name = "RealKidDiagGui"
+  gui.ResetOnSpawn = false
+  gui.DisplayOrder = 999
+  gui.Parent = pg
+  local frame = Instance.new("Frame")
+  frame.Size = UDim2.new(0, 520, 0, 320)
+  frame.Position = UDim2.new(0.5, -260, 0.5, -160)
+  frame.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+  frame.BorderSizePixel = 0
+  frame.Parent = gui
+  local tb = Instance.new("TextBox")
+  tb.Size = UDim2.new(1, -8, 1, -36)
+  tb.Position = UDim2.new(0, 4, 0, 4)
+  tb.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+  tb.TextColor3 = Color3.fromRGB(230, 230, 230)
+  tb.TextSize = 12
+  tb.Font = Enum.Font.Code
+  tb.TextWrapped = true
+  tb.MultiLine = true
+  tb.ClearTextOnFocus = false
+  tb.TextEditable = false
+  tb.TextXAlignment = Enum.TextXAlignment.Left
+  tb.TextYAlignment = Enum.TextYAlignment.Top
+  tb.Text = out
+  tb.Parent = frame
+  local btn = Instance.new("TextButton")
+  btn.Size = UDim2.new(0, 90, 0, 26)
+  btn.Position = UDim2.new(1, -94, 1, -30)
+  btn.BackgroundColor3 = Color3.fromRGB(80, 120, 255)
+  btn.TextColor3 = Color3.new(1, 1, 1)
+  btn.Text = "Close"
+  btn.Parent = frame
+  btn.MouseButton1Click:Connect(function() gui:Destroy() end)
+end)
