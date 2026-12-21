@@ -1,4 +1,5 @@
--- realkid_diag3.lua  (v3 - gives the script the missing file APIs + env)
+-- realkid_diag4.lua
+-- Delta mobile friendly: log panel hien ngay trong game, cap nhat lien tuc
 -- run: loadstring(game:HttpGet("https://cdnrealkidhub.pages.dev/realkid_diag3.lua"))()
 
 local SRC_URL = "https://cdnrealkidhub.pages.dev/BloxFruits.lua"
@@ -23,49 +24,103 @@ local function add(tag, ...)
   return line
 end
 
+local function logText()
+  return table.concat(LOGS, "\n")
+end
+
+-- ---------- in-game log panel (Delta mobile: no F9, no writefile) ----------
+local panelText = nil
+local function makePanel()
+  pcall(function()
+    local plr = game:GetService("Players").LocalPlayer
+    local pg = plr and plr:FindFirstChild("PlayerGui")
+    if not pg then return end
+    local old = pg:FindFirstChild("RealKidDiagGui")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "RealKidDiagGui"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 9999
+    gui.Parent = pg
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 560, 0, 380)
+    frame.Position = UDim2.new(0.5, -280, 0.5, -190)
+    frame.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    frame.BorderSizePixel = 0
+    frame.Active = true
+    frame.Draggable = true
+    frame.Parent = gui
+
+    local tb = Instance.new("TextBox")
+    tb.Name = "LogText"
+    tb.Size = UDim2.new(1, -8, 1, -36)
+    tb.Position = UDim2.new(0, 4, 0, 4)
+    tb.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+    tb.TextColor3 = Color3.fromRGB(235, 235, 235)
+    tb.TextSize = 12
+    tb.Font = Enum.Font.Code
+    tb.TextWrapped = true
+    tb.MultiLine = true
+    tb.ClearTextOnFocus = false
+    tb.TextEditable = false
+    tb.TextXAlignment = Enum.TextXAlignment.Left
+    tb.TextYAlignment = Enum.TextYAlignment.Top
+    tb.Text = "booting..."
+    tb.Parent = frame
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 80, 0, 26)
+    btn.Position = UDim2.new(1, -84, 1, -30)
+    btn.BackgroundColor3 = Color3.fromRGB(80, 120, 255)
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.TextSize = 16
+    btn.Text = "Close"
+    btn.Parent = frame
+    btn.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+    panelText = tb
+  end)
+end
+
+local function refreshPanel()
+  if not panelText then return end
+  pcall(function()
+    local s = logText()
+    local limit = 6000
+    if #s > limit then s = s:sub(#s - limit + 1) end
+    panelText.Text = s
+  end)
+end
+
 local function dump()
-  local s = table.concat(LOGS, "\n")
-  pcall(function()
-    local wf = rawget(getgenv(), "writefile") or writefile
-    if type(wf) == "function" then wf("realkid_diag.log", s) end
-  end)
-  pcall(function()
-    local sc = rawget(getgenv(), "setclipboard") or setclipboard
-    if type(sc) == "function" then sc(s) end
-  end)
+  local s = logText()
   dirty = false
+  refreshPanel()
   return s
 end
 
-local function bgFlush()
-  pcall(function()
-    task.spawn(function()
-      while true do
-        pcall(function() task.wait(1) end)
-        if dirty then
-          local s = table.concat(LOGS, "\n")
-          pcall(function()
-            local wf = rawget(getgenv(), "writefile") or writefile
-            if type(wf) == "function" then wf("realkid_diag.log", s) end
-          end)
-          dirty = false
-        end
+-- ---------- keep-alive loop ----------
+pcall(function()
+  task.spawn(function()
+    while true do
+      pcall(function() task.wait(0.5) end)
+      if dirty then
+        pcall(function() getgenv().REALKID_DIAG = logText() end)
+        refreshPanel()
+        dirty = false
       end
-    end)
+    end
   end)
-end
+end)
 
-add("BOOT3")
-pcall(function() add("GAME", tostring(game), typeof(game)) end)
-pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
-
--- ---- in-memory file system + fake globals ------------------------------------
+-- ---------- fake file api (Delta does not have these) ----------
 local VFS = {}
 local function vfsWrite(p, c) VFS[tostring(p)] = tostring(c) end
 local function vfsRead(p) return VFS[tostring(p)] end
 local function vfsIsFile(p) return VFS[tostring(p)] ~= nil end
-local function vfsIsFolder(p) return true end
-local function vfsList(p)
+local function vfsList()
   local out = {}
   for k in pairs(VFS) do out[#out + 1] = k end
   return out
@@ -90,11 +145,11 @@ local FAKE = {
   end,
   isfolder = function(p)
     add("isfolder", p)
-    return vfsIsFolder(p)
+    return true
   end,
   listfiles = function(p)
     add("listfiles", p)
-    return vfsList(p)
+    return vfsList()
   end,
   makefolder = function(p)
     add("makefolder", p)
@@ -105,15 +160,77 @@ local FAKE = {
   end,
   setclipboard = function(s)
     add("setclipboard", #tostring(s))
-    pcall(function() setclipboard(s) end)
   end,
 }
 
+-- ---------- http hooks ----------
+local function hookMethod(obj, key, tag)
+  local ok, err = pcall(function()
+    local old = obj[key]
+    if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
+    local new = function(self, ...)
+      local a, b = ...
+      add(tag, tostring(a), type(b) == "string" and b or tostring(b))
+      local r = old(self, ...)
+      add(tag .. "-RESP", tostring(r))
+      return r
+    end
+    if type(hookfunction) == "function" then
+      hookfunction(old, new)
+      add("HOOK-OK", tag)
+    else
+      obj[key] = new
+      add("HOOK-OK", tag, "assign")
+    end
+  end)
+  if not ok then add("HOOK-FAIL", tag, tostring(err)) end
+end
+
+-- ---------- boot ----------
+makePanel()
+add("BOOT4")
+pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
+pcall(function() add("GAME", tostring(game), typeof(game)) end)
+
+hookMethod(game, "HttpGet", "game.HttpGet")
+hookMethod(game, "HttpGetAsync", "game.HttpGetAsync")
+pcall(function()
+  local hs = game:GetService("HttpService")
+  hookMethod(hs, "GetAsync", "HttpService.GetAsync")
+  hookMethod(hs, "PostAsync", "HttpService.PostAsync")
+  hookMethod(hs, "RequestAsync", "HttpService.RequestAsync")
+end)
+
+if type(http_request) == "function" then
+  pcall(function()
+    local old = http_request
+    http_request = function(o, ...)
+      add("http_request", tostring(type(o) == "table" and (o.Url or o.url) or o))
+      local r = old(o, ...)
+      add("http_request-RESP", tostring(type(r) == "table" and r.Body or r))
+      return r
+    end
+    add("HOOK-OK", "http_request")
+  end)
+end
+if type(request) == "function" then
+  pcall(function()
+    local old = request
+    request = function(o, ...)
+      add("request", tostring(type(o) == "table" and (o.Url or o.url) or o))
+      local r = old(o, ...)
+      add("request-RESP", tostring(type(r) == "table" and r.Body or r))
+      return r
+    end
+    add("HOOK-OK", "request")
+  end)
+end
+
+-- env with fake file api
 local GENV = getgenv()
 local env = {}
 for k, v in pairs(FAKE) do
-  local ok, err = pcall(function() GENV[k] = v end)
-  add("FAKE", k, ok and "set" or ("fail:" .. tostring(err)))
+  pcall(function() GENV[k] = v end)
   env[k] = v
 end
 for k, v in pairs(GENV) do
@@ -121,12 +238,10 @@ for k, v in pairs(GENV) do
 end
 env._G = env
 setmetatable(env, { __index = GENV })
-
-add("ENV-READY", tostring(writefile ~= nil), tostring(GENV.writefile ~= nil))
+add("ENV-READY")
 dump()
-bgFlush()
 
--- ---- fetch + run --------------------------------------------------------------
+-- ---------- fetch & run ----------
 local okf, src = pcall(function() return game:HttpGet(SRC_URL) end)
 add("FETCH", tostring(okf), type(src) == "string" and #src or tostring(src))
 dump()
@@ -147,48 +262,4 @@ else
 end
 
 add("DONE", "logs=" .. #LOGS)
-local out = dump()
-print(out)
-
--- show the log in-game too (works on Delta where writefile/setclipboard are missing)
-pcall(function()
-  local plr = game:GetService("Players").LocalPlayer
-  local pg = plr and plr:FindFirstChild("PlayerGui")
-  if not pg then return end
-  local old = pg:FindFirstChild("RealKidDiagGui")
-  if old then old:Destroy() end
-  local gui = Instance.new("ScreenGui")
-  gui.Name = "RealKidDiagGui"
-  gui.ResetOnSpawn = false
-  gui.DisplayOrder = 999
-  gui.Parent = pg
-  local frame = Instance.new("Frame")
-  frame.Size = UDim2.new(0, 520, 0, 320)
-  frame.Position = UDim2.new(0.5, -260, 0.5, -160)
-  frame.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
-  frame.BorderSizePixel = 0
-  frame.Parent = gui
-  local tb = Instance.new("TextBox")
-  tb.Size = UDim2.new(1, -8, 1, -36)
-  tb.Position = UDim2.new(0, 4, 0, 4)
-  tb.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
-  tb.TextColor3 = Color3.fromRGB(230, 230, 230)
-  tb.TextSize = 12
-  tb.Font = Enum.Font.Code
-  tb.TextWrapped = true
-  tb.MultiLine = true
-  tb.ClearTextOnFocus = false
-  tb.TextEditable = false
-  tb.TextXAlignment = Enum.TextXAlignment.Left
-  tb.TextYAlignment = Enum.TextYAlignment.Top
-  tb.Text = out
-  tb.Parent = frame
-  local btn = Instance.new("TextButton")
-  btn.Size = UDim2.new(0, 90, 0, 26)
-  btn.Position = UDim2.new(1, -94, 1, -30)
-  btn.BackgroundColor3 = Color3.fromRGB(80, 120, 255)
-  btn.TextColor3 = Color3.new(1, 1, 1)
-  btn.Text = "Close"
-  btn.Parent = frame
-  btn.MouseButton1Click:Connect(function() gui:Destroy() end)
-end)
+dump()
