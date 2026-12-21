@@ -1,15 +1,22 @@
--- realkid_diag.lua
--- diagnostic wrapper: hooks executor/HTTP/GUI APIs, then runs BloxFruits.lua
--- upload this file and run: loadstring(game:HttpGet("<your-url>/realkid_diag.lua"))()
+-- realkid_diag.lua  (v2 - hardened for Delta)
+-- hooks executor/HTTP/GUI APIs, then runs BloxFruits.lua
+-- run: loadstring(game:HttpGet("https://cdnrealkidhub.pages.dev/realkid_diag.lua"))()
 
 local SRC_URL = "https://cdnrealkidhub.pages.dev/BloxFruits.lua"
 
 local LOGS = {}
 local dirty = false
+
 local function add(tag, ...)
-  local parts = { tostring(tag) }
-  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
-  local line = table.concat(parts, " | ")
+  local n = select("#", ...)
+  local raw = {}
+  for i = 1, n do raw[i] = select(i, ...) end
+  local ok, line = pcall(function()
+    local parts = { tostring(tag) }
+    for i = 1, n do parts[i + 1] = tostring(raw[i]) end
+    return table.concat(parts, " | ")
+  end)
+  if not ok then line = tostring(tag) .. " | <add-err>" end
   LOGS[#LOGS + 1] = line
   dirty = true
   if #LOGS > 4000 then table.remove(LOGS, 1) end
@@ -18,156 +25,204 @@ end
 
 local function dump()
   local s = table.concat(LOGS, "\n")
-  if type(writefile) == "function" then pcall(writefile, "realkid_diag.log", s) end
-  if type(setclipboard) == "function" then pcall(setclipboard, s) end
+  pcall(function()
+    if type(writefile) == "function" then writefile("realkid_diag.log", s) end
+  end)
+  pcall(function()
+    if type(setclipboard) == "function" then setclipboard(s) end
+  end)
   dirty = false
   return s
 end
 
--- background auto-flush so the log survives even if the script blocks/yields
-if type(task) == "table" and type(task.spawn) == "function" and type(task.wait) == "function" then
-  task.spawn(function()
-    while true do
-      task.wait(1)
-      if dirty then
-        local s = table.concat(LOGS, "\n")
-        if type(writefile) == "function" then pcall(writefile, "realkid_diag.log", s) end
-        dirty = false
-      end
+local function flush()
+  if not dirty then return end
+  local s = table.concat(LOGS, "\n")
+  pcall(function()
+    if type(writefile) == "function" then writefile("realkid_diag.log", s) end
+  end)
+  dirty = false
+end
+
+local function bgFlush()
+  pcall(function()
+    if type(task) == "table" and type(task.spawn) == "function" then
+      task.spawn(function()
+        while true do
+          pcall(function() task.wait(1) end)
+          flush()
+        end
+      end)
     end
   end)
 end
 
-local function wrapFn(tbl, key, tag, hook)
-  if type(tbl) ~= "table" and type(tbl) ~= "userdata" then return end
-  local old
-  local ok = pcall(function() old = tbl[key] end)
-  if not ok or type(old) ~= "function" then return end
-  local ok2 = pcall(function()
-    tbl[key] = function(self, ...)
+add("BOOT2")
+pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
+pcall(function() add("GAME", tostring(game)) end)
+pcall(function() add("HOOKFN", type(hookfunction), "WRITEFILE", type(writefile), "CLIP", type(setclipboard)) end)
+
+-- generic wrapper for plain tables -------------------------------------------------
+local function hookTable(tbl, key, tag)
+  local ok, err = pcall(function()
+    local old = tbl[key]
+    if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function:" .. type(old)) return end
+    local new = function(self, ...)
       local args = { ... }
-      local line = add(tag, table.unpack and table.unpack(args) or unpack(args))
-      if hook then
-        local okh, a, b = pcall(hook, line, self, ...)
-        if okh and a ~= nil then return a, b end
-      end
-      return old(self, ...)
+      local okj, j = pcall(function() return table.concat(args, ",") end)
+      add(tag, okj and j or "?")
+      local r = old(self, ...)
+      add(tag .. "-RESP", tostring(r))
+      return r
+    end
+    tbl[key] = new
+    add("HOOK-OK", tag)
+  end)
+  if not ok then add("HOOK-FAIL", tag, tostring(err)) end
+end
+
+-- generic wrapper for instance methods (game:HttpGet etc.) ------------------------
+local function hookMethod(obj, key, tag)
+  local ok, err = pcall(function()
+    local old = obj[key]
+    if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
+    local new = function(self, ...)
+      local a, b, c = ...
+      add(tag, tostring(a), type(b) == "string" and b or tostring(b), c ~= nil and tostring(c) or "")
+      local r = old(self, ...)
+      add(tag .. "-RESP", tostring(r))
+      return r
+    end
+    if type(hookfunction) == "function" then
+      hookfunction(old, new)
+      add("HOOK-OK", tag, "via hookfunction")
+    else
+      obj[key] = new
+      add("HOOK-OK", tag, "via assign")
     end
   end)
-  if ok2 then add("HOOK-OK", tag) else add("HOOK-FAIL", tag) end
+  if not ok then add("HOOK-FAIL", tag, tostring(err)) end
 end
 
-add("BOOT", "executor=", tostring(identifyexecutor and select(1, identifyexecutor()) or "?"), "game=", tostring(game))
-
--- HTTP ------------------------------------------------------------------
-local function httpHook(old, self, url, ...)
-  add("HTTP-CALL", tostring(url))
-  local res = old(self, url, ...)
-  add("HTTP-RESP", tostring(url), tostring(res))
-  return res
-end
-
-if game then
-  wrapFn(game, "HttpGet", "game.HttpGet")
-  wrapFn(game, "HttpGetAsync", "game.HttpGetAsync")
-end
-if type(getgenv) == "function" then
-  local g = getgenv() or {}
-  wrapFn(g, "HttpGet", "HttpGet")
-  wrapFn(g, "request", "request")
-  wrapFn(g, "http_request", "http_request")
-end
-if syn then wrapFn(syn, "request", "syn.request") end
-if http_request and type(http_request) == "function" then
-  local oldH = http_request
-  http_request = function(o, ...)
-    add("http_request", tostring(type(o) == "table" and (o.Url or o.url) or o))
-    local r = oldH(o, ...)
-    add("http_request-resp", tostring(type(r) == "table" and r.Body or r))
-    return r
-  end
+-- HTTP ---------------------------------------------------------------------------
+hookMethod(game, "HttpGet", "game.HttpGet")
+hookMethod(game, "HttpGetAsync", "game.HttpGetAsync")
+pcall(function()
+  local hs = game:GetService("HttpService")
+  hookMethod(hs, "GetAsync", "HttpService.GetAsync")
+  hookMethod(hs, "PostAsync", "HttpService.PostAsync")
+  hookMethod(hs, "RequestAsync", "HttpService.RequestAsync")
+end)
+pcall(function() if type(getgenv) == "function" then hookTable(getgenv(), "HttpGet", "HttpGet-global") end end)
+pcall(function() if type(getgenv) == "function" then hookTable(getgenv(), "request", "request-global") end end)
+if type(http_request) == "function" then
+  local ok, err = pcall(function()
+    local old = http_request
+    http_request = function(o, ...)
+      add("http_request", tostring(type(o) == "table" and (o.Url or o.url) or o))
+      local r = old(o, ...)
+      add("http_request-RESP", tostring(type(r) == "table" and r.Body or r))
+      return r
+    end
+    add("HOOK-OK", "http_request")
+  end)
+  if not ok then add("HOOK-FAIL", "http_request", tostring(err)) end
 end
 if type(request) == "function" then
-  local oldR = request
-  request = function(o, ...)
-    add("request", tostring(type(o) == "table" and (o.Url or o.url) or o))
-    local r = oldR(o, ...)
-    add("request-resp", tostring(type(r) == "table" and r.Body or r))
-    return r
-  end
+  local ok, err = pcall(function()
+    local old = request
+    request = function(o, ...)
+      add("request", tostring(type(o) == "table" and (o.Url or o.url) or o))
+      local r = old(o, ...)
+      add("request-RESP", tostring(type(r) == "table" and r.Body or r))
+      return r
+    end
+    add("HOOK-OK", "request")
+  end)
+  if not ok then add("HOOK-FAIL", "request", tostring(err)) end
 end
+pcall(function() if type(syn) == "table" then hookTable(syn, "request", "syn.request") end end)
 
--- files / clipboard -----------------------------------------------------
+-- file / clipboard ---------------------------------------------------------------
 for _, name in ipairs({ "writefile", "readfile", "isfile", "makefolder", "setclipboard" }) do
-  local old = rawget(getfenv(), name)
-  if type(old) == "function" then
-    getfenv()[name] = function(...)
-      local args = { ... }
-      add(name, table.unpack(args))
+  local ok, err = pcall(function()
+    local old = rawget(getfenv(), name)
+    if type(old) ~= "function" then add("HOOK-SKIP", name, "missing") return end
+    local new = function(...)
+      add(name, ...)
       return old(...)
     end
-  end
+    getfenv()[name] = new
+    add("HOOK-OK", name)
+  end)
+  if not ok then add("HOOK-FAIL", name, tostring(err)) end
 end
 
--- task.wait / wait ------------------------------------------------------
-local wcount = 0
-local oldWait = task and task.wait
-if type(oldWait) == "function" then
-  task.wait = function(t)
-    wcount = wcount + 1
-    if wcount <= 40 then add("task.wait", t) end
-    return oldWait(t)
-  end
-end
-if type(wait) == "function" then
-  local ow = wait
-  wait = function(t)
-    wcount = wcount + 1
-    if wcount <= 40 then add("wait", t) end
-    return ow(t)
-  end
-end
+-- task.wait ----------------------------------------------------------------------
+pcall(function()
+  local ok, err = pcall(function()
+    local old = task.wait
+    local c = 0
+    task.wait = function(t)
+      c = c + 1
+      if c <= 40 then add("task.wait", t) end
+      return old(t)
+    end
+    add("HOOK-OK", "task.wait")
+  end)
+  if not ok then add("HOOK-FAIL", "task.wait", tostring(err)) end
+end)
 
--- Instance.new ----------------------------------------------------------
-if type(Instance) == "table" and type(Instance.new) == "function" then
-  local oldNew = Instance.new
-  pcall(function()
+-- Instance.new -------------------------------------------------------------------
+pcall(function()
+  local ok, err = pcall(function()
+    local old = Instance.new
     Instance.new = function(cls, parent)
       add("Instance.new", tostring(cls))
-      return oldNew(cls, parent)
+      return old(cls, parent)
     end
+    add("HOOK-OK", "Instance.new")
   end)
-end
+  if not ok then add("HOOK-FAIL", "Instance.new", tostring(err)) end
+end)
 
--- loadstring ------------------------------------------------------------
-if type(loadstring) == "function" then
-  local oldLS = loadstring
-  loadstring = function(src, name)
-    if type(src) == "string" then
-      add("loadstring", #src, string.sub(src, 1, 160):gsub("\n", " "))
-    else
-      add("loadstring", type(src))
+-- loadstring ---------------------------------------------------------------------
+pcall(function()
+  local ok, err = pcall(function()
+    local old = loadstring
+    loadstring = function(src, name)
+      if type(src) == "string" then
+        add("loadstring", #src, string.sub(src, 1, 160):gsub("\n", " "))
+      else
+        add("loadstring", type(src))
+      end
+      return old(src, name)
     end
-    return oldLS(src, name)
-  end
-end
+    add("HOOK-OK", "loadstring")
+  end)
+  if not ok then add("HOOK-FAIL", "loadstring", tostring(err)) end
+end)
 
--- run the protected script ---------------------------------------------
+dump()
+bgFlush()
+
+-- run the protected script -------------------------------------------------------
 add("FETCH", SRC_URL)
 local okf, src = pcall(function() return game:HttpGet(SRC_URL) end)
-add("FETCH-RESULT", okf, type(src) == "string" and #src or tostring(src))
+add("FETCH-RESULT", tostring(okf), type(src) == "string" and #src or tostring(src))
+dump()
 
 if okf and type(src) == "string" then
   local chunk, cerr = loadstring(src, "=BloxFruits")
-  add("COMPILE", chunk ~= nil, tostring(cerr))
+  add("COMPILE", tostring(chunk ~= nil), tostring(cerr))
   if chunk then
     local ok, err = pcall(chunk)
-    add("RUN-RESULT", ok, tostring(err))
+    add("RUN-RESULT", tostring(ok), tostring(err))
   end
 else
   add("FETCH-FAIL", tostring(src))
 end
 
-add("DONE", "logs=", #LOGS)
+add("DONE", "logs=" .. #LOGS)
 local out = dump()
 print(out)
