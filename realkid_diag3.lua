@@ -1,4 +1,5 @@
--- realkid_diag10.lua : v5 + dump chuoi duoc giai ma (buffer.readstring / string.char / string.sub)
+-- realkid_diag11.lua : hook HTTP TRUOC khi boot (nhu ban v3 da chay duoc),
+-- panel chi duoc tao SAU khi boot xong (tranh crash luc boot)
 -- run: loadstring(game:HttpGet("https://cdnrealkidhub.pages.dev/realkid_diag3.lua"))()
 
 local SRC_URL = "https://cdnrealkidhub.pages.dev/BloxFruits.lua"
@@ -29,17 +30,20 @@ local function add(tag, ...)
   if not ok then line = safe(tag) .. " | <add-err>" end
   LOGS[#LOGS + 1] = line
   dirty = true
-  if #LOGS > 3000 then table.remove(LOGS, 1) end
+  if #LOGS > 2000 then table.remove(LOGS, 1) end
   return line
 end
 
--- ---------------- panel ----------------
+-- ---------------- panel (tao muon) ----------------
 local panelLabel, panelCanvas
+local panelMade = false
 local function makePanel()
+  if panelMade then return end
+  panelMade = true
   pcall(function()
     local plr = game:GetService("Players").LocalPlayer
     local pg = plr and plr:FindFirstChild("PlayerGui")
-    if not pg then return end
+    if not pg then panelMade = false return end
     local old = pg:FindFirstChild("RealKidDiagGui")
     if old then old:Destroy() end
 
@@ -77,7 +81,7 @@ local function makePanel()
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextYAlignment = Enum.TextYAlignment.Top
     lbl.AutomaticSize = Enum.AutomaticSize.Y
-    lbl.Text = "booting..."
+    lbl.Text = "diag..."
     lbl.Parent = canvas
     panelLabel = lbl
 
@@ -109,10 +113,12 @@ local function refreshPanel()
   end
 end
 
+local startClock = os.clock()
 pcall(function()
   task.spawn(function()
     while true do
       pcall(function() task.wait(1) end)
+      if not panelMade and (os.clock() - startClock) > 10 then makePanel() end
       if dirty then
         dirty = false
         pcall(function() getgenv().REALKID_DIAG = logText() end)
@@ -143,57 +149,40 @@ local FAKE = {
   setclipboard = function(s) add("setclipboard", #tostring(s)) end,
 }
 
--- ---------------- string / buffer spy ----------------
-local seenStr = {}
-local strCount = 0
-local MAXSTR = 400
-
-local function noteStr(tag, r)
-  if type(r) ~= "string" then return end
-  if #r < 2 or #r > 300 then return end
-  if seenStr[r] then return end
-  if strCount >= MAXSTR then return end
-  seenStr[r] = true
-  strCount = strCount + 1
-  add(tag, #r, r)
-end
-
-local spyString = {}
-pcall(function()
-  for k, v in pairs(string) do spyString[k] = v end
-  local realChar = string.char
-  spyString.char = function(...)
-    local r = realChar(...)
-    noteStr("S.char", r)
-    return r
-  end
-  local realSub = string.sub
-  spyString.sub = function(s, i, j)
-    local r = realSub(s, i, j)
-    noteStr("S.sub", r)
-    return r
-  end
-end)
-
-local spyBuffer = {}
-pcall(function()
-  for k, v in pairs(buffer) do spyBuffer[k] = v end
-  local realRS = buffer.readstring
-  if type(realRS) == "function" then
-    spyBuffer.readstring = function(b, off, len)
-      local r = realRS(b, off, len)
-      noteStr("B.readstring", r)
+-- ---------------- http hooks TRUOC boot (nhu v3) ----------------
+local function hookM(obj, key, tag)
+  local ok, err = pcall(function()
+    local old = obj[key]
+    if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
+    local new = function(self, ...)
+      local a, b = ...
+      add(tag, tostring(a), type(b) == "string" and b or tostring(b))
+      local r = old(self, ...)
+      add(tag .. "-RESP", tostring(r))
       return r
     end
-  end
-end)
+    if type(hookfunction) == "function" then
+      hookfunction(old, new)
+      add("HOOK-OK", tag, "hookfn")
+    else
+      obj[key] = new
+      add("HOOK-OK", tag, "assign")
+    end
+  end)
+  if not ok then add("HOOK-FAIL", tag, tostring(err)) end
+end
 
--- ---------------- boot ----------------
-makePanel()
-add("BOOT10")
+add("BOOT11")
 pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
-pcall(function() add("GAME", tostring(game), typeof(game)) end)
 
+hookM(game, "HttpGet", "game.HttpGet")
+hookM(game, "HttpGetAsync", "game.HttpGetAsync")
+pcall(function()
+  local hs = game:GetService("HttpService")
+  hookM(hs, "GetAsync", "HttpService.GetAsync")
+  hookM(hs, "PostAsync", "HttpService.PostAsync")
+  hookM(hs, "RequestAsync", "HttpService.RequestAsync")
+end)
 pcall(function()
   if type(request) == "function" then
     local old = request
@@ -229,26 +218,20 @@ end
 for k, v in pairs(GENV) do
   if env[k] == nil then env[k] = v end
 end
-env.string = spyString
-env.buffer = spyBuffer
 env._G = env
 setmetatable(env, { __index = GENV })
 add("ENV-READY")
-refreshPanel()
 
 -- ---------------- fetch & run ----------------
 local okf, src = pcall(function() return game:HttpGet(SRC_URL) end)
 add("FETCH", tostring(okf), type(src) == "string" and #src or tostring(src))
-refreshPanel()
 
 if okf and type(src) == "string" then
   local chunk, cerr = loadstring(src, "=BloxFruits")
   add("COMPILE", tostring(chunk ~= nil), tostring(cerr))
-  refreshPanel()
   if chunk then
     pcall(function() setfenv(chunk, env) end)
     add("START-RUN")
-    refreshPanel()
     local ok, err = pcall(chunk)
     add("RUN-RESULT", tostring(ok), tostring(err))
   end
@@ -257,4 +240,3 @@ else
 end
 
 add("DONE", "logs=" .. #LOGS)
-refreshPanel()
