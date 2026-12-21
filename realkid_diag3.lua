@@ -1,17 +1,14 @@
--- realkid_diag9.lua : v5 (chay duoc) + hook HTTP CAI MUON (sau khi script boot xong)
+-- realkid_diag10.lua : v5 + dump chuoi duoc giai ma (buffer.readstring / string.char / string.sub)
 -- run: loadstring(game:HttpGet("https://cdnrealkidhub.pages.dev/realkid_diag3.lua"))()
 
 local SRC_URL = "https://cdnrealkidhub.pages.dev/BloxFruits.lua"
 
 local LOGS = {}
 local dirty = false
-local bootDone = false
-local hookInstalled = false
-local hookAt = nil
 
 local function safe(v)
   local s = tostring(v)
-  if #s > 400 then s = s:sub(1, 400) .. "..." end
+  if #s > 300 then s = s:sub(1, 300) .. "..." end
   s = s:gsub("[%z\1-\8\11-\31\127-\255]", "?")
   return s
 end
@@ -32,7 +29,7 @@ local function add(tag, ...)
   if not ok then line = safe(tag) .. " | <add-err>" end
   LOGS[#LOGS + 1] = line
   dirty = true
-  if #LOGS > 2000 then table.remove(LOGS, 1) end
+  if #LOGS > 3000 then table.remove(LOGS, 1) end
   return line
 end
 
@@ -112,65 +109,6 @@ local function refreshPanel()
   end
 end
 
--- ---------------- late hook install ----------------
-local function installHooks()
-  local function hookM(obj, key, tag)
-    local ok, err = pcall(function()
-      local old = obj[key]
-      if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
-      local new = function(self, ...)
-        local a, b = ...
-        add(tag, tostring(a), type(b) == "string" and b or tostring(b))
-        local r = old(self, ...)
-        add(tag .. "-RESP", tostring(r))
-        return r
-      end
-      if type(hookfunction) == "function" then
-        hookfunction(old, new)
-        add("HOOK-OK", tag, "hookfn")
-      else
-        obj[key] = new
-        add("HOOK-OK", tag, "assign")
-      end
-    end)
-    if not ok then add("HOOK-FAIL", tag, tostring(err)) end
-  end
-
-  hookM(game, "HttpGet", "game.HttpGet")
-  hookM(game, "HttpGetAsync", "game.HttpGetAsync")
-  pcall(function()
-    local hs = game:GetService("HttpService")
-    hookM(hs, "GetAsync", "HttpService.GetAsync")
-    hookM(hs, "PostAsync", "HttpService.PostAsync")
-    hookM(hs, "RequestAsync", "HttpService.RequestAsync")
-  end)
-  pcall(function()
-    if type(request) == "function" then
-      local old = request
-      request = function(o, ...)
-        add("request", tostring(type(o) == "table" and (o.Url or o.url) or o))
-        local r = old(o, ...)
-        add("request-RESP", tostring(type(r) == "table" and r.Body or r))
-        return r
-      end
-      add("HOOK-OK", "request")
-    end
-  end)
-  pcall(function()
-    if type(http_request) == "function" then
-      local old = http_request
-      http_request = function(o, ...)
-        add("http_request", tostring(type(o) == "table" and (o.Url or o.url) or o))
-        local r = old(o, ...)
-        add("http_request-RESP", tostring(type(r) == "table" and r.Body or r))
-        return r
-      end
-      add("HOOK-OK", "http_request")
-    end
-  end)
-  hookInstalled = true
-end
-
 pcall(function()
   task.spawn(function()
     while true do
@@ -179,9 +117,6 @@ pcall(function()
         dirty = false
         pcall(function() getgenv().REALKID_DIAG = logText() end)
         refreshPanel()
-      end
-      if bootDone and not hookInstalled and hookAt and os.clock() >= hookAt then
-        pcall(installHooks)
       end
     end
   end)
@@ -195,8 +130,6 @@ local FAKE = {
   isfile = function(p)
     local r = VFS[tostring(p)] ~= nil
     add("isfile", p, tostring(r))
-    bootDone = true
-    if not hookAt then hookAt = os.clock() + 2 end
     return r
   end,
   isfolder = function(p) add("isfolder", p) return true end,
@@ -210,13 +143,57 @@ local FAKE = {
   setclipboard = function(s) add("setclipboard", #tostring(s)) end,
 }
 
+-- ---------------- string / buffer spy ----------------
+local seenStr = {}
+local strCount = 0
+local MAXSTR = 400
+
+local function noteStr(tag, r)
+  if type(r) ~= "string" then return end
+  if #r < 2 or #r > 300 then return end
+  if seenStr[r] then return end
+  if strCount >= MAXSTR then return end
+  seenStr[r] = true
+  strCount = strCount + 1
+  add(tag, #r, r)
+end
+
+local spyString = {}
+pcall(function()
+  for k, v in pairs(string) do spyString[k] = v end
+  local realChar = string.char
+  spyString.char = function(...)
+    local r = realChar(...)
+    noteStr("S.char", r)
+    return r
+  end
+  local realSub = string.sub
+  spyString.sub = function(s, i, j)
+    local r = realSub(s, i, j)
+    noteStr("S.sub", r)
+    return r
+  end
+end)
+
+local spyBuffer = {}
+pcall(function()
+  for k, v in pairs(buffer) do spyBuffer[k] = v end
+  local realRS = buffer.readstring
+  if type(realRS) == "function" then
+    spyBuffer.readstring = function(b, off, len)
+      local r = realRS(b, off, len)
+      noteStr("B.readstring", r)
+      return r
+    end
+  end
+end)
+
 -- ---------------- boot ----------------
 makePanel()
-add("BOOT9")
+add("BOOT10")
 pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
 pcall(function() add("GAME", tostring(game), typeof(game)) end)
 
--- wrap request-style globals before the script starts (cheap, safe)
 pcall(function()
   if type(request) == "function" then
     local old = request
@@ -252,6 +229,8 @@ end
 for k, v in pairs(GENV) do
   if env[k] == nil then env[k] = v end
 end
+env.string = spyString
+env.buffer = spyBuffer
 env._G = env
 setmetatable(env, { __index = GENV })
 add("ENV-READY")
@@ -278,6 +257,4 @@ else
 end
 
 add("DONE", "logs=" .. #LOGS)
-bootDone = true
-if not hookAt then hookAt = os.clock() + 2 end
 refreshPanel()
