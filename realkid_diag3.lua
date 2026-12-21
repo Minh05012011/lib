@@ -1,4 +1,4 @@
--- realkid_diag5.lua  (light panel, Delta mobile)
+-- realkid_diag7.lua  (no hookfunction at all - proxy game/HttpService inside env only)
 -- run: loadstring(game:HttpGet("https://cdnrealkidhub.pages.dev/realkid_diag3.lua"))()
 
 local SRC_URL = "https://cdnrealkidhub.pages.dev/BloxFruits.lua"
@@ -102,7 +102,6 @@ local function refreshPanel()
   end
 end
 
--- ---------------- keep-alive ----------------
 pcall(function()
   task.spawn(function()
     while true do
@@ -133,47 +132,65 @@ local FAKE = {
   setclipboard = function(s) add("setclipboard", #tostring(s)) end,
 }
 
--- ---------------- http hooks (hookfunction) ----------------
-local function hookMethod(obj, key, tag)
-  local ok, err = pcall(function()
-    local old = obj[key]
-    if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
-    local new = function(self, ...)
-      local a, b = ...
-      add(tag, tostring(a), type(b) == "string" and b or tostring(b))
-      local r = old(self, ...)
-      add(tag .. "-RESP", tostring(r))
-      return r
-    end
-    if type(hookfunction) == "function" then
-      hookfunction(old, new)
-      add("HOOK-OK", tag, "hookfn")
-    else
-      obj[key] = new
-      add("HOOK-OK", tag, "assign")
-    end
-  end)
-  if not ok then add("HOOK-FAIL", tag, tostring(err)) end
+-- ---------------- game / HttpService proxy (no hookfunction) ----------------
+local realGame = game
+local realHttpService = realGame:GetService("HttpService")
+
+local function wrapHttpService(svc)
+  local proxy = setmetatable({}, {
+    __index = function(_, k)
+      if k == "GetAsync" or k == "PostAsync" or k == "RequestAsync" then
+        return function(_, ...)
+          local a, b = ...
+          add("HttpService." .. k, tostring(a), type(b) == "string" and b or tostring(b))
+          local r = svc[k](svc, ...)
+          add("HttpService." .. k .. "-RESP", tostring(r))
+          return r
+        end
+      end
+      local v = svc[k]
+      if type(v) == "function" then
+        return function(_, ...) return v(svc, ...) end
+      end
+      return v
+    end,
+    __tostring = function() return tostring(svc) end,
+  })
+  return proxy
 end
+
+local gameProxy = setmetatable({}, {
+  __index = function(_, k)
+    if k == "HttpGet" or k == "HttpGetAsync" then
+      return function(_, url, ...)
+        add("game." .. k, tostring(url))
+        local r = realGame[k](realGame, url, ...)
+        add("game." .. k .. "-RESP", tostring(r))
+        return r
+      end
+    end
+    if k == "GetService" then
+      return function(_, name)
+        local svc = realGame.GetService(realGame, name)
+        if tostring(name) == "HttpService" then return wrapHttpService(svc) end
+        return svc
+      end
+    end
+    local v = realGame[k]
+    if type(v) == "function" then
+      return function(_, ...) return v(realGame, ...) end
+    end
+    return v
+  end,
+  __tostring = function() return tostring(realGame) end,
+})
 
 -- ---------------- boot ----------------
 makePanel()
-add("BOOT5")
+add("BOOT7")
 pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
 pcall(function() add("GAME", tostring(game), typeof(game)) end)
 
--- hook the real http entry points (key check goes through one of these)
-hookMethod(game, "HttpGet", "game.HttpGet")
-hookMethod(game, "HttpGetAsync", "game.HttpGetAsync")
-pcall(function()
-  local hs = game:GetService("HttpService")
-  hookMethod(hs, "GetAsync", "HttpService.GetAsync")
-  hookMethod(hs, "PostAsync", "HttpService.PostAsync")
-  hookMethod(hs, "RequestAsync", "HttpService.RequestAsync")
-end)
-pcall(function() if type(syn) == "table" then pcall(function() hookMethod(syn, "request", "syn.request") end) end end)
-
--- wrap request-style globals (safe, plain tables)
 pcall(function()
   if type(request) == "function" then
     local old = request
@@ -199,7 +216,7 @@ pcall(function()
   end
 end)
 
--- env with fake file api
+-- env: fake file api + proxy game + typeof
 local OKG, GENV = pcall(getgenv)
 GENV = (OKG and type(GENV) == "table") and GENV or {}
 local env = {}
@@ -210,9 +227,15 @@ end
 for k, v in pairs(GENV) do
   if env[k] == nil then env[k] = v end
 end
+env.game = gameProxy
+local realTypeof = typeof
+env.typeof = function(v)
+  if v == gameProxy then return "Instance" end
+  return realTypeof(v)
+end
 env._G = env
 setmetatable(env, { __index = GENV })
-add("ENV-READY")
+add("ENV-READY", tostring(env.game ~= game))
 refreshPanel()
 
 -- ---------------- fetch & run ----------------
