@@ -133,19 +133,25 @@ local FAKE = {
   setclipboard = function(s) add("setclipboard", #tostring(s)) end,
 }
 
--- ---------------- http hooks (no hookfunction, plain wrap only) ----------------
-local function hookTable(tbl, key, tag)
+-- ---------------- http hooks (hookfunction) ----------------
+local function hookMethod(obj, key, tag)
   local ok, err = pcall(function()
-    local old = tbl[key]
+    local old = obj[key]
     if type(old) ~= "function" then add("HOOK-SKIP", tag, "not-a-function") return end
-    tbl[key] = function(self, ...)
+    local new = function(self, ...)
       local a, b = ...
       add(tag, tostring(a), type(b) == "string" and b or tostring(b))
       local r = old(self, ...)
       add(tag .. "-RESP", tostring(r))
       return r
     end
-    add("HOOK-OK", tag)
+    if type(hookfunction) == "function" then
+      hookfunction(old, new)
+      add("HOOK-OK", tag, "hookfn")
+    else
+      obj[key] = new
+      add("HOOK-OK", tag, "assign")
+    end
   end)
   if not ok then add("HOOK-FAIL", tag, tostring(err)) end
 end
@@ -155,6 +161,17 @@ makePanel()
 add("BOOT5")
 pcall(function() add("EXECUTOR", tostring(identifyexecutor and select(1, identifyexecutor()) or "?")) end)
 pcall(function() add("GAME", tostring(game), typeof(game)) end)
+
+-- hook the real http entry points (key check goes through one of these)
+hookMethod(game, "HttpGet", "game.HttpGet")
+hookMethod(game, "HttpGetAsync", "game.HttpGetAsync")
+pcall(function()
+  local hs = game:GetService("HttpService")
+  hookMethod(hs, "GetAsync", "HttpService.GetAsync")
+  hookMethod(hs, "PostAsync", "HttpService.PostAsync")
+  hookMethod(hs, "RequestAsync", "HttpService.RequestAsync")
+end)
+pcall(function() if type(syn) == "table" then pcall(function() hookMethod(syn, "request", "syn.request") end) end end)
 
 -- wrap request-style globals (safe, plain tables)
 pcall(function()
